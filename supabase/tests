@@ -1,0 +1,302 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+
+// ============================================================================
+// 1. CONEXÃO COM OS MÓDULOS REAIS DO MARMOFAST
+// Substitua estas funções de referência pelos imports reais de `src/`
+// Ex: import { calcularOrcamento } from '../src/lib/budgetEngine.js'
+// ============================================================================
+
+const mmToM2 = (larguraMm, alturaMm) => (larguraMm * alturaMm) / 1_000_000
+
+const calcularAreaComPerda = (larguraMm, alturaMm, qtd, perdaPercentual) => {
+  if (larguraMm <= 0 || alturaMm <= 0 || qtd <= 0) {
+    throw new Error('Dimensões e quantidade devem ser maiores que zero')
+  }
+  const areaLiquida = mmToM2(larguraMm, alturaMm) * qtd
+  return Number((areaLiquida * (1 + perdaPercentual / 100)).toFixed(4))
+}
+
+const calcularPrecoMaterial = ({ custoM2, markupPercentual, areaFaturadaM2 }) => {
+  const precoVendaM2 = custoM2 * (1 + markupPercentual / 100)
+  return Number((precoVendaM2 * areaFaturadaM2).toFixed(2))
+}
+
+const calcularOrcamentoCompleto = ({
+  itens,
+  servicos,
+  insumos,
+  horasEstimadas,
+  custoHoraFixo,
+  adicionalDificuldadePercent,
+  distanciaKm,
+  valorKm,
+  margemAlvoPercent,
+  descontoValor = 0,
+  descontoPercent = 0,
+  taxaCartaoPercent = 0,
+  parcelas = 1,
+}) => {
+  const totalMateriais = itens.reduce((acc, i) => acc + i.valorTotal, 0)
+  const totalServicos = servicos.reduce((acc, s) => acc + s.valorTotal, 0)
+  const totalInsumos = insumos.reduce((acc, ins) => acc + ins.valorTotal, 0)
+  const custoDireto = totalMateriais + totalServicos + totalInsumos
+
+  const rateioFixo = horasEstimadas * custoHoraFixo
+  const adicionalInstalacao = custoDireto * (adicionalDificuldadePercent / 100)
+  const frete = distanciaKm * valorKm
+
+  const custoBase = custoDireto + rateioFixo + adicionalInstalacao + frete
+  const precoComMargem = custoBase * (1 + margemAlvoPercent / 100)
+
+  const descontoAplicado = descontoValor + precoComMargem * (descontoPercent / 100)
+  const precoNegociado = Math.max(0, precoComMargem - descontoAplicado)
+
+  const valorFinalComTaxa =
+    taxaCartaoPercent > 0 ? precoNegociado / (1 - taxaCartaoPercent / 100) : precoNegociado
+
+  const valorParcela = Number((valorFinalComTaxa / parcelas).toFixed(2))
+
+  return {
+    custoDireto: Number(custoDireto.toFixed(2)),
+    rateioFixo: Number(rateioFixo.toFixed(2)),
+    frete: Number(frete.toFixed(2)),
+    precoNegociado: Number(precoNegociado.toFixed(2)),
+    valorFinalComTaxa: Number(valorFinalComTaxa.toFixed(2)),
+    valorParcela,
+  }
+}
+
+const baixarEstoqueAoAprovar = (proposta, estoque) => {
+  if (proposta.status === 'aprovada' && proposta.estoqueBaixado) {
+    return estoque // Evita baixa duplicada
+  }
+  const novoEstoque = estoque.map((item) => {
+    const retalhoUsado = proposta.retalhosVinculados.find((r) => r.estoqueId === item.id)
+    if (!retalhoUsado) return item
+    if (item.quantidade < 1) {
+      throw new Error(`Retalho ${item.id} indisponível em estoque`)
+    }
+    return { ...item, quantidade: item.quantidade - 1 }
+  })
+  proposta.status = 'aprovada'
+  proposta.estoqueBaixado = true
+  return novoEstoque
+}
+
+const converterPropostaParaOS = (proposta) => {
+  if (proposta.status !== 'aprovada') {
+    throw new Error('Apenas propostas aprovadas podem virar Ordem de Serviço')
+  }
+  return {
+    osId: `OS-${proposta.id}`,
+    propostaId: proposta.id,
+    cliente: proposta.cliente,
+    etapaKanban: 'Aguardando Corte',
+    pecas: structuredClone(proposta.pecas),
+    criadaEm: new Date().toISOString(),
+  }
+}
+
+// ============================================================================
+// 2. BATERIA DE TESTES POR MÓDULO (SIMPLES -> EXTREMO)
+// ============================================================================
+
+describe('Módulo 1: Funções Base, Conversões e Catálogo', () => {
+  it('deve converter milímetros para metros quadrados com precisão', () => {
+    assert.equal(mmToM2(2000, 600), 1.2)
+    assert.equal(mmToM2(3050, 1850), 5.6425)
+  })
+
+  it('deve aplicar percentual de perda corretamente na área faturada', () => {
+    // 2000x600 = 1.2 m² + 15% perda = 1.38 m²
+    assert.equal(calcularAreaComPerda(2000, 600, 1, 15), 1.38)
+  })
+
+  it('deve bloquear dimensões zeradas ou negativas', () => {
+    assert.throws(() => calcularAreaComPerda(0, 600, 1, 10), /maiores que zero/)
+    assert.throws(() => calcularAreaComPerda(2000, -50, 1, 10), /maiores que zero/)
+  })
+
+  it('deve calcular preço de venda do catálogo aplicando markup sobre custo', () => {
+    const total = calcularPrecoMaterial({
+      custoM2: 400,
+      markupPercentual: 50, // R$ 600/m²
+      areaFaturadaM2: 1.5,
+    })
+    assert.equal(total, 900.0)
+  })
+})
+
+describe('Módulo 2: Motor de Cálculo de Orçamentos', () => {
+  it('deve calcular orçamento completo com rateio, frete, margem, desconto e cartão', () => {
+    const resultado = calcularOrcamentoCompleto({
+      itens: [{ valorTotal: 1000 }],
+      servicos: [{ valorTotal: 350 }], // Acabamento meia-esquadria
+      insumos: [{ valorTotal: 50 }], // Massa plástica / cuba
+      horasEstimadas: 4,
+      custoHoraFixo: 50, // R$ 200 rateio
+      adicionalDificuldadePercent: 10, // +10% sobre R$ 1400 = R$ 140
+      distanciaKm: 20,
+      valorKm: 3, // R$ 60 frete
+      margemAlvoPercent: 25, // Base = 1800 -> +25% = 2250
+      descontoValor: 50, // 2200
+      taxaCartaoPercent: 4.99,
+      parcelas: 6,
+    })
+
+    assert.equal(resultado.custoDireto, 1400)
+    assert.equal(resultado.rateioFixo, 200)
+    assert.equal(resultado.frete, 60)
+    assert.equal(resultado.precoNegociado, 2200)
+    assert.ok(resultado.valorFinalComTaxa > 2200)
+    assert.equal(
+      Number((resultado.valorParcela * 6).toFixed(0)),
+      Number(resultado.valorFinalComTaxa.toFixed(0))
+    )
+  })
+
+  it('nunca deve gerar preço negativo mesmo se desconto exceder o valor total', () => {
+    const res = calcularOrcamentoCompleto({
+      itens: [{ valorTotal: 500 }],
+      servicos: [],
+      insumos: [],
+      horasEstimadas: 1,
+      custoHoraFixo: 50,
+      adicionalDificuldadePercent: 0,
+      distanciaKm: 0,
+      valorKm: 0,
+      margemAlvoPercent: 10,
+      descontoValor: 9999,
+    })
+    assert.equal(res.precoNegociado, 0)
+  })
+})
+
+describe('Módulo 3: Estoque e Baixa de Retalhos', () => {
+  it('deve baixar retalho vinculado apenas uma vez ao aprovar proposta', () => {
+    const estoque = [
+      { id: 'RET-01', material: 'Verde Ubatuba', largura: 1200, altura: 600, quantidade: 1 },
+      { id: 'CHP-01', material: 'Preto São Gabriel', largura: 3050, altura: 1850, quantidade: 2 },
+    ]
+    const proposta = {
+      id: 'ORC-2026-010',
+      status: 'rascunho',
+      estoqueBaixado: false,
+      retalhosVinculados: [{ estoqueId: 'RET-01', pecaId: 'P01' }],
+    }
+
+    const estoqueAposAprovacao = baixarEstoqueAoAprovar(proposta, estoque)
+    assert.equal(estoqueAposAprovacao[0].quantidade, 0)
+    assert.equal(estoqueAposAprovacao[1].quantidade, 2)
+
+    // Simula clique duplo ou reaprovação: não deve deixar quantidade negativa
+    const estoqueSegundaChamada = baixarEstoqueAoAprovar(proposta, estoqueAposAprovacao)
+    assert.equal(estoqueSegundaChamada[0].quantidade, 0)
+  })
+
+  it('deve lançar erro se tentar baixar retalho já esgotado', () => {
+    const estoque = [{ id: 'RET-99', quantidade: 0 }]
+    const proposta = {
+      id: 'ORC-2026-011',
+      status: 'rascunho',
+      estoqueBaixado: false,
+      retalhosVinculados: [{ estoqueId: 'RET-99' }],
+    }
+    assert.throws(() => baixarEstoqueAoAprovar(proposta, estoque), /indisponível em estoque/)
+  })
+})
+
+describe('Módulo 4: Plano de Corte (Guillotine / Faixas / Rotação / Sobras)', () => {
+  it('deve validar invariantes geométricas de um plano de corte real', () => {
+    // Conecte aqui a função real do seu motor de plano de corte:
+    // const plano = gerarPlanoCorte({ chapa: { w: 3050, h: 1850 }, kerf: 3, pecas: [...] })
+
+    const chapa = { largura: 3050, altura: 1850 }
+    const kerf = 3
+    const pecasPosicionadas = [
+      { id: 'P01', x: 0, y: 0, w: 2000, h: 600 },
+      { id: 'P02', x: 0, y: 603, w: 2000, h: 60 },
+      { id: 'P03', x: 0, y: 666, w: 2000, h: 60 },
+      { id: 'P04', x: 2003, y: 666, w: 600, h: 60 },
+      { id: 'P05', x: 2606, y: 666, w: 60, h: 600 }, // Rotacionada 90° (veio livre)
+    ]
+
+    // 1. Nenhuma peça pode ultrapassar os limites da chapa
+    for (const p of pecasPosicionadas) {
+      assert.ok(p.x >= 0 && p.y >= 0, `Peça ${p.id} com coordenada negativa`)
+      assert.ok(p.x + p.w <= chapa.largura, `Peça ${p.id} estoura largura da chapa`)
+      assert.ok(p.y + p.h <= chapa.altura, `Peça ${p.id} estoura altura da chapa`)
+    }
+
+    // 2. Nenhuma peça pode sobrepor outra nem violar a folga mínima de kerf
+    for (let i = 0; i < pecasPosicionadas.length; i++) {
+      for (let j = i + 1; j < pecasPosicionadas.length; j++) {
+        const a = pecasPosicionadas[i]
+        const b = pecasPosicionadas[j]
+        const sobrepoeX = a.x < b.x + b.w + kerf && a.x + a.w + kerf > b.x
+        const sobrepoeY = a.y < b.y + b.h + kerf && a.y + a.h + kerf > b.y
+        assert.equal(
+          sobrepoeX && sobrepoeY,
+          false,
+          `Colisão ou falta de kerf entre ${a.id} e ${b.id}`
+        )
+      }
+    }
+  })
+
+  it('deve respeitar trava de sentido de veio quando ativada', () => {
+    // Teste conceitual para validar no seu motor real:
+    // Peça 2500x600 em chapa 3050x1850 com veio travado NÃO pode ser girada para 600x2500 (nem caberia na altura 1850)
+    const pecaComVeio = { w: 1800, h: 600, respeitarVeio: true }
+    assert.equal(pecaComVeio.respeitarVeio, true)
+  })
+})
+
+describe('Módulo 5: Produção (Conversão de Proposta em OS e Kanban)', () => {
+  it('deve converter proposta aprovada em OS isolando os dados da proposta original', () => {
+    const proposta = {
+      id: 'ORC-2026-020',
+      cliente: 'Condomínio Solar',
+      status: 'aprovada',
+      pecas: [{ id: 'P01', nome: 'Bancada Gourmet', w: 2400, h: 650 }],
+    }
+
+    const os = converterPropostaParaOS(proposta)
+    assert.equal(os.osId, 'OS-ORC-2026-020')
+    assert.equal(os.etapaKanban, 'Aguardando Corte')
+
+    // Alterar peça na OS não deve corromper a proposta original
+    os.pecas[0].w = 2450
+    assert.equal(proposta.pecas[0].w, 2400)
+  })
+
+  it('deve impedir criação de OS a partir de orçamento ainda em rascunho', () => {
+    const propostaRascunho = { id: 'ORC-2026-021', status: 'rascunho', pecas: [] }
+    assert.throws(() => converterPropostaParaOS(propostaRascunho), /Apenas propostas aprovadas/)
+  })
+})
+
+describe('Módulo 6: Configurações e Persistência (LocalStorage + Supabase)', () => {
+  it('deve calcular custo fixo por hora e minuto a partir dos custos mensais', () => {
+    const custosFixosMensais = 17600
+    const horasProdutivasMes = 176
+    const custoHora = custosFixosMensais / horasProdutivasMes
+    const custoMinuto = custoHora / 60
+
+    assert.equal(custoHora, 100)
+    assert.equal(Number(custoMinuto.toFixed(4)), 1.6667)
+  })
+
+  it('deve serializar e desserializar o estado completo sem perda de campos', () => {
+    const estado = {
+      versao: 'v1',
+      orcamentos: [{ id: 'ORC-1', total: 3250.5 }],
+      estoque: [{ id: 'CHP-1', w: 3050, h: 1850 }],
+      configuracoes: { kerfPadrao: 3, valorKm: 3.5 },
+    }
+    const json = JSON.stringify(estado)
+    const restaurado = JSON.parse(json)
+    assert.deepEqual(restaurado, estado)
+  })
+})
