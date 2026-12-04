@@ -106,6 +106,10 @@ function normalizeSavedData(value) {
   const saved = asRecord(value)
   const settings = { ...initialSettings, ...asRecord(saved.settings) }
   settings.fixedCosts = asArray(settings.fixedCosts, initialSettings.fixedCosts, 'settings.fixedCosts')
+  settings.difficultyMultipliers = {
+    ...initialSettings.difficultyMultipliers,
+    ...asRecord(settings.difficultyMultipliers),
+  }
   const materials = asArray(saved.materials, asArray(saved.slabs, initialMaterials, 'slabs'), 'materials').map((item, index) => ({
     ...item,
     id: String(item.id ?? `material-${index}`),
@@ -170,6 +174,7 @@ function orderReservations(order, quote) {
 
 function getReservedRemnants(orders, quotes) {
   return orders.reduce((reserved, order) => {
+    if (order.stage === 'Concluída') return reserved
     const quote = quotes.find((item) => item.id === order.quoteId)
     Object.entries(orderReservations(order, quote)).forEach(([id, quantity]) => {
       reserved[id] = (reserved[id] || 0) + Number(quantity || 0)
@@ -180,6 +185,7 @@ function getReservedRemnants(orders, quotes) {
 
 function getReservedSlabs(orders) {
   return orders.reduce((reserved, order) => {
+    if (order.stage === 'Concluída') return reserved
     Object.entries(order.slabReservations || {}).forEach(([id, quantity]) => {
       reserved[id] = (reserved[id] || 0) + Number(quantity || 0)
     })
@@ -444,6 +450,46 @@ function MarmoFastApp({ userId = null, user = null, onSignOut = null }) {
   const pageInfo = pageTitles[page]
 
   const updateData = (key, value) => setData((current) => ({ ...current, [key]: typeof value === 'function' ? value(current[key]) : value }))
+  const updateInventory = (nextInventory) => {
+    const activeSlabReservations = getReservedSlabs(data.orders)
+    const activeRemnantReservations = getReservedRemnants(data.orders, data.quotes)
+    for (const item of data.inventory) {
+      const reserved = Number((item.type === 'Chapa' ? activeSlabReservations : activeRemnantReservations)[String(item.id)] || 0)
+      if (!reserved) continue
+      const nextItem = nextInventory.find((entry) => String(entry.id) === String(item.id))
+      const orderIds = data.orders.filter((order) => {
+        if (order.stage === 'Concluída') return false
+        const quote = data.quotes.find((entry) => entry.id === order.quoteId)
+        const reservations = item.type === 'Chapa'
+          ? order.slabReservations
+          : orderReservations(order, quote)
+        return Number(reservations?.[String(item.id)] || 0) > 0
+      })
+        .map((order) => order.id)
+      if (!nextItem || nextItem.type !== item.type || String(nextItem.materialId) !== String(item.materialId)
+        || Number(nextItem.length) !== Number(item.length) || Number(nextItem.width) !== Number(item.width)
+        || Number(nextItem.quantity) < 0) {
+        window.alert(`O item está reservado (${orderIds.join(', ') || `${reserved} unidade(s)`}). Não é possível removê-lo nem alterar seu tipo, material ou dimensões até liberar a OS.`)
+        return false
+      }
+    }
+    const stockByMaterial = nextInventory.reduce((stock, item) => {
+      if (item.type === 'Chapa') {
+        const materialId = String(item.materialId)
+        stock[materialId] = (stock[materialId] || 0) + Number(item.quantity || 0)
+      }
+      return stock
+    }, {})
+    setData((current) => ({
+      ...current,
+      inventory: nextInventory,
+      materials: current.materials.map((material) => ({
+        ...material,
+        stock: stockByMaterial[String(material.id)] || 0,
+      })),
+    }))
+    return true
+  }
   const openNewQuote = () => { setPage('quotes'); setCreatingQuote(true) }
   const duplicateQuote = (quote) => {
     const duplicate = duplicateQuoteData(quote, data.quotes)
@@ -486,6 +532,15 @@ function MarmoFastApp({ userId = null, user = null, onSignOut = null }) {
   }
   const saveQuote = (quote) => {
     const existingOrder = data.orders.find((order) => order.quoteId === quote.id)
+    const hasGeneratedRemnants = data.inventory.some((item) => String(item.generatedForQuote) === String(quote.id))
+    if (existingOrder && (
+      existingOrder.stage !== 'Aguardando medição'
+      || (existingOrder.generatedSlabUnits || []).length > 0
+      || hasGeneratedRemnants
+    )) {
+      window.alert('Esta OS já avançou na produção ou possui sobras rastreadas. O orçamento não pode ser alterado para preservar o plano e o estoque.')
+      return false
+    }
     const previousQuote = data.quotes.find((item) => item.id === quote.id)
     const previousReservations = orderReservations(existingOrder, previousQuote)
     const nextReservations = quote.status === 'Aprovado' && existingOrder ? getQuoteRemnantReservations(quote) : {}
@@ -537,6 +592,15 @@ function MarmoFastApp({ userId = null, user = null, onSignOut = null }) {
   }
   const approveQuote = (quote) => {
     const existingOrder = data.orders.find((order) => order.quoteId === quote.id)
+    const hasGeneratedRemnants = data.inventory.some((item) => String(item.generatedForQuote) === String(quote.id))
+    if (existingOrder && (
+      existingOrder.stage !== 'Aguardando medição'
+      || (existingOrder.generatedSlabUnits || []).length > 0
+      || hasGeneratedRemnants
+    )) {
+      window.alert('Esta OS já avançou na produção ou possui sobras rastreadas. Não é possível reaprová-la sem comprometer o histórico e o estoque.')
+      return false
+    }
     const previousQuote = data.quotes.find((item) => item.id === quote.id)
     const previousReservations = orderReservations(existingOrder, previousQuote)
     const nextReservations = getQuoteRemnantReservations(quote)
@@ -585,6 +649,16 @@ function MarmoFastApp({ userId = null, user = null, onSignOut = null }) {
     return true
   }
   const cancelQuote = (quote) => {
+    const existingOrder = data.orders.find((item) => item.quoteId === quote.id)
+    const hasGeneratedRemnants = data.inventory.some((item) => String(item.generatedForQuote) === String(quote.id))
+    if (existingOrder && (
+      existingOrder.stage !== 'Aguardando medição'
+      || (existingOrder.generatedSlabUnits || []).length > 0
+      || hasGeneratedRemnants
+    )) {
+      window.alert('Esta OS já avançou na produção ou possui sobras rastreadas. Não é possível cancelar sem comprometer o histórico e o estoque.')
+      return false
+    }
     if (!window.confirm(`Cancelar a OS do orçamento ${quote.id} e devolver os retalhos reservados ao estoque?`)) return
     setData((current) => {
       const order = current.orders.find((item) => item.quoteId === quote.id)
@@ -715,7 +789,7 @@ function MarmoFastApp({ userId = null, user = null, onSignOut = null }) {
             onDelete={deleteQuote}
           />}
           {page === 'catalog' && <Catalog materials={data.materials} services={data.services} inventory={data.inventory} quotes={data.quotes} onMaterials={(value) => updateData('materials', value)} onServices={(value) => updateData('services', value)} />}
-          {page === 'inventory' && <Inventory inventory={data.inventory} materials={data.materials} reservedRemnants={reservedRemnants} reservedSlabs={reservedSlabs} onInventory={(value) => updateData('inventory', value)} onMaterials={(value) => updateData('materials', value)} />}
+          {page === 'inventory' && <Inventory inventory={data.inventory} materials={data.materials} orders={data.orders} quotes={data.quotes} reservedRemnants={reservedRemnants} reservedSlabs={reservedSlabs} onInventory={(value) => updateData('inventory', value)} onMaterials={(value) => updateData('materials', value)} onChangeInventory={updateInventory} />}
           {page === 'nesting' && <Nesting orders={data.orders} quotes={data.quotes} materials={data.materials} inventory={data.inventory} onSaveQuote={saveQuote} onRegisterRemnants={registerGeneratedRemnants} setPage={setPage} />}
           {page === 'production' && <Production orders={data.orders} quotes={data.quotes} onOrders={(value) => updateData('orders', value)} />}
           {page === 'settings' && <Settings settings={data.settings} onSave={(settings) => updateData('settings', settings)} />}

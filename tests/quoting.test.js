@@ -154,10 +154,12 @@ describe('Cálculo completo de orçamento (calculateQuoteTotals e calculateQuote
 
     const totals = calculateQuoteTotals(quote, settings)
     assert.equal(Number(totals.directCost.toFixed(2)), 594.6)
-    assert.equal(totals.fixedCost, 200)
+    assert.equal(Number(totals.fixedCost.toFixed(2)), 220)
     assert.equal(Number(totals.logisticsCost.toFixed(2)), 57.5)
-    assert.equal(Number(totals.operatingCost.toFixed(2)), 852.1)
-    assert.equal(Number(totals.calculatedFinalPrice.toFixed(3)), 965.125)
+    assert.equal(Number(totals.operatingCost.toFixed(2)), 872.1)
+    assert.equal(Number(totals.calculatedFinalPrice.toFixed(3)), 1062.8)
+    assert.equal(totals.isBelowMinimumMargin, true)
+    assert.equal(totals.canReachMinimumMargin, true)
     assert.equal(totals.installments, 3)
   })
 

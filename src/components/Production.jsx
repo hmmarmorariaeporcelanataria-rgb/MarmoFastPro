@@ -23,6 +23,8 @@ export default function Production({ orders, quotes, onOrders }) {
             const quote = quotes.find((item) => item.id === order.quoteId)
             return <article key={order.id} className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
               <div className="flex items-start justify-between"><span className="rounded-md bg-gray-100 px-2 py-1 text-[9px] font-bold text-gray-500">{order.id}</span>{index < stages.length - 1 && <button aria-label="Avançar etapa" title="Avançar etapa" onClick={() => advance(order)} className="rounded-lg p-1.5 text-gray-400 hover:bg-[#eef4df] hover:text-[#6f8935]"><ArrowRight size={15} /></button>}</div>
+              <p className="mt-2 text-[10px] text-gray-500">Orçamento vinculado: <b className="text-gray-700">{order.quoteId || 'não informado'}</b></p>
+              <p className="mt-1 text-[10px] text-gray-500">Reservas registradas: <b className="text-gray-700">{Object.values(order.slabReservations || {}).reduce((sum, quantity) => sum + Number(quantity || 0), 0)} chapa(s)</b> · <b className="text-gray-700">{Object.values(order.remnantReservations || {}).reduce((sum, quantity) => sum + Number(quantity || 0), 0)} retalho(s)</b></p>
               <h4 className="mt-3 text-sm font-extrabold text-ink">{order.customer}</h4>
               <p className="mt-1 flex items-center gap-1 text-[11px] text-gray-500"><Gem size={12} /> {order.room} · {quote?.pieces?.length || 0} peça(s)</p>
               {quote?.customer?.address && <p className="mt-2 flex items-start gap-1 text-[10px] leading-relaxed text-gray-400"><MapPin size={12} className="mt-0.5 shrink-0" />{quote.customer.address}</p>}

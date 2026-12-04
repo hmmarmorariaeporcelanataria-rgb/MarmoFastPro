@@ -23,9 +23,9 @@ import NestingViewer from './NestingViewer'
 import { buildNestingPlans, buildNestingSvgMarkup, DEFAULT_KERF_M, MAX_NESTING_PART_QUANTITY } from '../utils/nesting'
 
 const difficultyOptions = [
-  { value: 'terreo', label: 'Térreo', rate: 'Sem adicional' },
-  { value: 'sobrado', label: 'Sobrado', rate: '+10% instalação' },
-  { value: 'guindaste', label: 'Guindaste / andar alto', rate: '+25% instalação' },
+  { value: 'terreo', label: 'Térreo' },
+  { value: 'sobrado', label: 'Sobrado' },
+  { value: 'guindaste', label: 'Guindaste / andar alto' },
 ]
 const pieceTypes = ['Bancada Reta', 'Bancada em L', 'Ilha / Península', 'Pia Esculpida', 'Nicho de Banheiro', 'Soleira / Peitoril', 'Filete de Box / Pingadeira', 'Degrau de Escada', 'Painel / Revestimento']
 const sinkTypes = [
@@ -88,6 +88,7 @@ const freshPiece = (services = []) => ({
 const freshQuote = (settings = {}) => ({
   customer: { name: '', phone: '', address: '', difficulty: 'terreo' },
   distanceKm: 0,
+  siteNotes: '',
   freightCostPerKm: settings.freightCostPerKm ?? settings.logistics?.freightCostPerKm ?? 0,
   validityDays: 15,
   deliveryDays: 20,
@@ -272,6 +273,8 @@ function QuoteSummary({ quote, data, onApprove, onEdit, onCancel, onDuplicate, o
   const normalizedQuote = { ...quote, customer, environments }
   const settings = { ...data.settings, materials: data.materials, services: data.services, inventory: data.inventory }
   const totals = calculateQuoteTotals(normalizedQuote, settings)
+  const effortNeedsAttention = totals.difficultyRate > 0
+    || totals.pieceCosts.some((piece) => piece.cutoutCost > 0 || piece.finishingCost > 0)
   const validityDays = Number.isFinite(Number(quote.validityDays)) && Number(quote.validityDays) >= 1
     ? Math.trunc(Number(quote.validityDays))
     : 15
@@ -280,6 +283,12 @@ function QuoteSummary({ quote, data, onApprove, onEdit, onCancel, onDuplicate, o
     : null
   const deliveryLabel = deliveryDays === null ? '15 a 20 dias úteis' : `${deliveryDays} dias`
   const productionOrder = (data.orders || []).find((order) => order.quoteId === quote.id)
+  const hasGeneratedRemnants = data.inventory.some((item) => String(item.generatedForQuote) === String(quote.id))
+  const orderIsLocked = Boolean(productionOrder && (
+    productionOrder.stage !== 'Aguardando medição'
+    || (productionOrder.generatedSlabUnits || []).length > 0
+    || hasGeneratedRemnants
+  ))
   const ownRemnantReservations = productionOrder
     ? productionOrder.remnantReservations || getQuoteRemnantReservations(quote)
     : {}
@@ -467,8 +476,10 @@ function QuoteSummary({ quote, data, onApprove, onEdit, onCancel, onDuplicate, o
     const companyLogo = data.settings.logo
       ? `<img class="company-logo" src="${escapeHtml(data.settings.logo)}" alt="Logotipo de ${escapeHtml(data.settings.companyName || 'MarmoFast')}" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='grid'" /><span class="brand-mark brand-mark--fallback" aria-label="HM">HM</span>`
       : '<span class="brand-mark" aria-label="HM">HM</span>'
-    const commercialHeader = `<header class="company-header"><div class="company-identity">${companyLogo}<div class="company-info"><h2>${escapeHtml(data.settings.companyName || 'MarmoFast')}</h2>${data.settings.cnpj ? `<p>CNPJ: ${escapeHtml(data.settings.cnpj)}</p>` : ''}${data.settings.phone ? `<p>Telefone / WhatsApp: ${escapeHtml(data.settings.phone)}</p>` : ''}${data.settings.address ? `<p>${escapeHtml(data.settings.address)}</p>` : ''}</div></div><div class="proposal-meta"><h1>PROPOSTA COMERCIAL</h1><strong>${escapeHtml(quote.id)}</strong><span>Emissão: ${escapeHtml(proposalDate)}</span></div></header><section class="customer-card"><h2>DADOS DO CLIENTE</h2><div class="customer-grid"><span class="customer-name"><b>Cliente</b>${escapeHtml(customer.name || 'Não informado')}</span><span class="customer-phone"><b>WhatsApp</b>${escapeHtml(customer.phone || 'Não informado')}</span><span class="customer-address"><b>Endereço da obra</b>${escapeHtml(customer.address || 'A combinar')}</span><span><b>Validade da proposta</b>${validityDays} dias</span><span><b>Prazo de entrega</b>${escapeHtml(deliveryLabel)}</span></div></section>`
-    const header = printMode === 'commercial' ? commercialHeader : `<header class="technical-header"><h1>${escapeHtml(data.settings.companyName || 'MarmoFast')} · Folha técnica</h1><p>Orçamento ${escapeHtml(quote.id)} · Cliente: ${escapeHtml(customer.name)} · Obra: ${escapeHtml(customer.address || 'A combinar')}</p></header>`
+    const siteNotes = String(quote.siteNotes || '').trim()
+    const siteNotesMarkup = siteNotes ? `<p class="site-notes"><b>Condições e observações da obra:</b> ${escapeHtml(siteNotes).replace(/\n/g, '<br/>')}</p>` : ''
+    const commercialHeader = `<header class="company-header"><div class="company-identity">${companyLogo}<div class="company-info"><h2>${escapeHtml(data.settings.companyName || 'MarmoFast')}</h2>${data.settings.cnpj ? `<p>CNPJ: ${escapeHtml(data.settings.cnpj)}</p>` : ''}${data.settings.phone ? `<p>Telefone / WhatsApp: ${escapeHtml(data.settings.phone)}</p>` : ''}${data.settings.address ? `<p>${escapeHtml(data.settings.address)}</p>` : ''}</div></div><div class="proposal-meta"><h1>PROPOSTA COMERCIAL</h1><strong>${escapeHtml(quote.id)}</strong><span>Emissão: ${escapeHtml(proposalDate)}</span></div></header><section class="customer-card"><h2>DADOS DO CLIENTE</h2><div class="customer-grid"><span class="customer-name"><b>Cliente</b>${escapeHtml(customer.name || 'Não informado')}</span><span class="customer-phone"><b>WhatsApp</b>${escapeHtml(customer.phone || 'Não informado')}</span><span class="customer-address"><b>Endereço da obra</b>${escapeHtml(customer.address || 'A combinar')}</span><span><b>Validade da proposta</b>${validityDays} dias</span><span><b>Prazo de entrega</b>${escapeHtml(deliveryLabel)}</span></div>${siteNotesMarkup}</section>`
+    const header = printMode === 'commercial' ? commercialHeader : `<header class="technical-header"><h1>${escapeHtml(data.settings.companyName || 'MarmoFast')} · Folha técnica</h1><p>Orçamento ${escapeHtml(quote.id)} · Cliente: ${escapeHtml(customer.name)} · Obra: ${escapeHtml(customer.address || 'A combinar')}</p>${siteNotesMarkup}</header>`
     const footer = printMode === 'commercial'
       ? (() => {
         const card = getCardSimulation(totals.finalPrice, totals.cardFeePct, totals.installments)
@@ -623,13 +634,18 @@ function QuoteSummary({ quote, data, onApprove, onEdit, onCancel, onDuplicate, o
       </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary !px-3 !py-2 text-xs" onClick={() => onDuplicate?.(quote)}><Copy size={14} /> Duplicar</button>
-        <button type="button" className="btn-secondary !px-3 !py-2 text-xs !text-red-600" onClick={() => onDelete?.(quote)}><Trash2 size={14} /> Excluir</button>
-        <button className="btn-secondary !px-3 !py-2 text-xs" onClick={onEdit}><Pencil size={14} /> Editar</button>
+        <button type="button" className="btn-secondary !px-3 !py-2 text-xs !text-red-600 disabled:cursor-not-allowed disabled:opacity-40" disabled={orderIsLocked} title={orderIsLocked ? 'OS avançada: exclusão bloqueada para preservar produção e estoque.' : 'Excluir orçamento'} onClick={() => onDelete?.(quote)}><Trash2 size={14} /> Excluir</button>
+        <button className="btn-secondary !px-3 !py-2 text-xs disabled:cursor-not-allowed disabled:opacity-40" disabled={orderIsLocked} title={orderIsLocked ? 'OS avançada: edição bloqueada para preservar produção e estoque.' : 'Editar orçamento'} onClick={onEdit}><Pencil size={14} /> Editar</button>
         <button className="btn-secondary !px-3 !py-2 text-xs" onClick={sendWhatsApp}><MessageCircle size={14} /> WhatsApp</button>
         <button className="btn-secondary !px-3 !py-2 text-xs" onClick={printQuote}><FileDown size={14} /> PDF</button>
-        {quote.status !== 'Aprovado' && <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => onApprove(quote)}><CheckCircle2 size={14} /> Aprovar orçamento</button>}
-        {quote.status === 'Aprovado' && onCancel && <button className="btn-secondary !px-3 !py-2 text-xs !text-red-600" onClick={() => onCancel(quote)}><X size={14} /> Cancelar OS</button>}
+        {quote.status !== 'Aprovado' && <button className="btn-primary !px-3 !py-2 text-xs disabled:cursor-not-allowed disabled:opacity-40" disabled={orderIsLocked} title={orderIsLocked ? 'OS avançada: aprovação bloqueada para preservar produção e estoque.' : 'Aprovar orçamento'} onClick={() => onApprove(quote)}><CheckCircle2 size={14} /> Aprovar orçamento</button>}
+        {quote.status === 'Aprovado' && onCancel && <button className="btn-secondary !px-3 !py-2 text-xs !text-red-600 disabled:cursor-not-allowed disabled:opacity-40" disabled={orderIsLocked} title={orderIsLocked ? 'OS avançada: cancelamento bloqueado para preservar produção e estoque.' : 'Cancelar OS'} onClick={() => onCancel(quote)}><X size={14} /> Cancelar OS</button>}
       </div>
+      {productionOrder && <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-gray-100 bg-blue-50/60 px-5 py-3 text-[11px] text-blue-900">
+        <span>OS vinculada: <b>{productionOrder.id}</b> · etapa: <b>{productionOrder.stage}</b></span>
+        <span>Orçamento de origem: <b>{productionOrder.quoteId || quote.id}</b></span>
+        <span>Reservas: <b>{Object.values(productionOrder.slabReservations || {}).reduce((sum, quantity) => sum + Number(quantity || 0), 0)} chapa(s)</b> · <b>{Object.values(productionOrder.remnantReservations || {}).reduce((sum, quantity) => sum + Number(quantity || 0), 0)} retalho(s)</b></span>
+      </div>}
       <div className="flex flex-wrap items-center gap-3 border-b border-gray-100 px-5 py-3">
         <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Impressão:</span>
         <button type="button" onClick={() => setPrintMode('commercial')} className={`rounded-lg px-3 py-1.5 text-xs font-bold ${printMode === 'commercial' ? 'bg-ink text-white' : 'bg-gray-100 text-gray-600'}`}>Comercial</button>
@@ -640,10 +656,14 @@ function QuoteSummary({ quote, data, onApprove, onEdit, onCancel, onDuplicate, o
     {printMode === 'technical' && <div className="px-5 pb-5"><NestingViewer quote={normalizedQuote} materials={data.materials} inventory={nestingInventory} reservedSlabs={productionOrder && Object.keys(productionOrder.slabReservations || {}).length > 0 ? productionOrder.slabReservations : null} processedSlabUnits={productionOrder?.generatedSlabUnits || []} kerfMm={nestingKerfMm} onKerfMmChange={setNestingKerfMm} onRegisterRemnants={(plan) => onRegisterRemnants?.(quote, plan)} /></div>}
     <div className="grid gap-3 bg-gray-50/70 p-5 sm:grid-cols-2 lg:grid-cols-4">
       <SummaryValue label="Custo direto" value={currency(totals.directCost)} />
-      <SummaryValue label="Custo fixo + logística" value={currency(totals.fixedCost + totals.logisticsCost)} />
-      <SummaryValue label="Margem real" value={`${number(totals.actualMarginPct, 1)}%`} danger={totals.isUnderCost} />
+      <SummaryValue label="Piso operacional / empate (sem cartão)" value={currency(totals.totalCost)} danger={totals.isUnderCost} />
+      <SummaryValue label="Preço mínimo saudável" value={totals.canReachMinimumMargin ? currency(totals.minHealthyPrice) : 'Não viável'} />
+      <SummaryValue label="Lucro líquido real" value={currency(totals.netProfit)} danger={totals.netProfit < 0} />
+      <SummaryValue label={`Margem real · ${number(totals.estimatedHours, 1)} h`} value={`${number(totals.realMarginPct, 1)}%`} danger={totals.isBelowMinimumMargin} />
+      <SummaryValue label="Prazo sugerido" value={`${Math.max(1, Number(quote.deliveryDays) || 20)} dias`} />
       <SummaryValue label="Total da proposta" value={currency(totals.finalPrice)} strong />
     </div>
+    {(totals.isUnderCost || totals.isBelowMinimumMargin) && <p role="alert" className={`mx-5 mb-5 rounded-xl border p-3 text-xs font-semibold ${totals.isUnderCost ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>{totals.isUnderCost ? `Preço abaixo do piso de empate incluindo a taxa do pagamento (${currency(totals.totalCostWithPaymentFees)}). Corrija antes de aprovar.` : `Margem abaixo do mínimo configurado de ${number(totals.minimumMarginPct, 1)}%. Lucro líquido: ${currency(totals.netProfit)}. Desconto saudável máximo: ${currency(totals.maxHealthyDiscountAmount)}.${effortNeedsAttention ? ' A obra tem instalação difícil, acabamentos ou recortes que exigem revisão antes da aprovação.' : ''}`}</p>}
   </section>
 }
 
@@ -816,14 +836,20 @@ function PieceEditor({ piece, materials, services, inventory, reservedRemnantCou
 function FinancialPanel({ quote, setQuote, totals, onSave, isEditing }) {
   const update = (key, value) => setQuote((current) => ({ ...current, [key]: value }))
   const cardSimulation = getCardSimulation(totals.finalPrice, quote.cardFeePct, quote.installments)
+  const effortNeedsAttention = totals.difficultyRate > 0
+    || totals.pieceCosts.some((piece) => piece.cutoutCost > 0 || piece.finishingCost > 0)
   return <section className="card overflow-hidden">
     <div className="p-5 md:p-6">
       <div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#eef4df] text-[#799a36]"><CreditCard size={19} /></div><div><h2 className="font-heading text-base font-extrabold text-ink">Fechamento financeiro · DRE ao vivo</h2><p className="mt-1 text-xs text-gray-500">Custos e condições de negociação recalculados a cada alteração.</p></div></div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryValue label="Custo direto" value={currency(totals.directCost)} />
-        <SummaryValue label={`Custo fixo rateado · ${number(totals.estimatedHours, 1)} h`} value={currency(totals.fixedCost)} />
-        <SummaryValue label="Adicional logístico" value={currency(totals.logisticsCost)} />
-        <SummaryValue label="Custo total da obra" value={currency(totals.totalCost)} />
+        <SummaryValue label={`Piso operacional sem cartão · ${number(totals.estimatedHours, 1)} h`} value={currency(totals.totalCost)} danger={totals.isUnderCost} />
+        <SummaryValue label="Preço mínimo saudável" value={totals.canReachMinimumMargin ? currency(totals.minHealthyPrice) : 'Não viável com as taxas'} />
+        <SummaryValue label="Desconto saudável máximo" value={`${currency(totals.maxHealthyDiscountAmount)} · ${number(totals.maxHealthyDiscountPct, 1)}%`} />
+        <SummaryValue label="Lucro líquido real" value={currency(totals.netProfit)} danger={totals.netProfit < 0} />
+        <SummaryValue label="Taxa de cartão" value={currency(totals.cardFeeAmount)} />
+        <SummaryValue label="Horas estimadas" value={`${number(totals.estimatedHours, 1)} h`} />
+        <SummaryValue label="Prazo sugerido" value={`${Math.max(1, Number(quote.deliveryDays) || 20)} dias`} />
       </div>
       <div className="mt-4">
         <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-gray-600">Desconto do pedido e preço negociado</h3>
@@ -834,11 +860,14 @@ function FinancialPanel({ quote, setQuote, totals, onSave, isEditing }) {
         <label><span className="label">{quote.additionalFeeType === 'percent' ? 'Taxa global (%)' : 'Taxa global (R$)'}</span><input className="field" type="number" min="0" step=".01" value={quote.additionalFeeValue || 0} onChange={(event) => update('additionalFeeValue', Number(event.target.value))} /></label>
         <label><span className="label">Tipo de desconto</span><select className="field" value={quote.discountType} onChange={(event) => update('discountType', event.target.value)}><option value="percent">Percentual (%)</option><option value="fixed">Valor fixo (R$)</option></select></label>
         <label><span className="label">{quote.discountType === 'fixed' ? 'Desconto do pedido (R$)' : 'Desconto do pedido (%)'}</span><input className="field" type="number" min="0" max={quote.discountType === 'percent' ? 100 : undefined} step=".01" value={quote.discountValue} onChange={(event) => update('discountValue', Number(event.target.value))} /></label>
-        <label><span className="label">Preço final negociado (R$)</span><input className="field !font-extrabold" type="number" min="0" step=".01" placeholder={currency(totals.calculatedFinalPrice)} value={quote.manualPriceOverride ?? ''} onChange={(event) => update('manualPriceOverride', event.target.value === '' ? null : Math.max(0, Number(event.target.value) || 0))} /><span className="mt-1 block text-[10px] text-gray-500">Opcional. Informe o total final arredondado; deixe vazio para usar o cálculo automático.</span></label>
         </div>
+        <details className="mt-3 rounded-xl border border-gray-200 p-3">
+          <summary className="cursor-pointer text-xs font-bold text-gray-600">Preço manual avançado</summary>
+          <label className="mt-3 block"><span className="label">Preço final negociado (R$)</span><input className="field !font-extrabold" type="number" min="0" step=".01" placeholder={currency(totals.calculatedFinalPrice)} value={quote.manualPriceOverride ?? ''} onChange={(event) => update('manualPriceOverride', event.target.value === '' ? null : Math.max(0, Number(event.target.value) || 0))} /><span className="mt-1 block text-[10px] text-gray-500">Opcional. Informe o total final arredondado; deixe vazio para usar o cálculo automático.</span></label>
+        </details>
       </div>
       <div className="mt-4 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="sm:col-span-2 lg:col-span-1"><p className="text-[10px] text-gray-500">Preço sugerido DRE</p><p className="mt-1 font-heading text-lg font-extrabold text-ink">{currency(totals.suggestedPrice)}</p></div>
+        <div className="sm:col-span-2 lg:col-span-1"><p className="text-[10px] text-gray-500">Preço sugerido DRE</p><p className="mt-1 font-heading text-lg font-extrabold text-ink">{totals.canReachTargetMargin ? currency(totals.suggestedPrice) : 'Rever comissão e taxa'}</p></div>
         <div><p className="text-[10px] text-gray-500">Desconto aplicado</p><p className="mt-1 text-sm font-bold text-gray-800">{currency(totals.discountAmount)}</p></div>
         <div><p className="text-[10px] text-gray-500">Ajuste manual</p><p className="mt-1 text-sm font-bold text-gray-800">{totals.hasManualPriceOverride ? `${totals.manualPriceAdjustment < 0 ? '−' : '+'} ${currency(Math.abs(totals.manualPriceAdjustment))}` : 'Não aplicado'}</p></div>
         <div><p className="text-[10px] text-gray-500">Comissão estimada</p><p className="mt-1 text-sm font-bold text-gray-800">{currency(totals.partnerCommission)}</p></div>
@@ -850,7 +879,7 @@ function FinancialPanel({ quote, setQuote, totals, onSave, isEditing }) {
         <div className="mb-3 flex items-center gap-2"><CreditCard size={15} className="text-gray-500" /><h3 className="text-xs font-extrabold text-gray-700">Simulador de cartão</h3></div>
         <div className="grid gap-3 sm:grid-cols-3">
           <label><span className="label">Parcelas</span><select className="field" value={quote.installments} onChange={(event) => update('installments', Number(event.target.value))}>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}x</option>)}</select></label>
-          <label><span className="label">Taxa da maquininha (%)</span><input className="field" type="number" min="0" max="100" step=".01" value={quote.cardFeePct} onChange={(event) => update('cardFeePct', Number(event.target.value))} /></label>
+          <label><span className="label">Taxa da maquininha (%)</span><input className="field" type="number" min="0" max="100" step=".01" value={quote.cardFeePct} onChange={(event) => update('cardFeePct', Number(event.target.value))} /><span className="mt-1 block text-[10px] text-gray-500">Aplicada ao cálculo quando parcelado; 1x é considerado à vista.</span></label>
           <div className="rounded-xl bg-[#f6f8f1] px-3.5 py-2.5 sm:col-span-1">
             {cardSimulation.paymentCount === 1
               ? <><p className="text-[10px] font-semibold text-gray-500">Pagamento à vista</p><p className="mt-1 text-lg font-extrabold text-ink">{currency(totals.finalPrice)}</p></>
@@ -860,7 +889,9 @@ function FinancialPanel({ quote, setQuote, totals, onSave, isEditing }) {
           </div>
         </div>
       </div>
-      {totals.isUnderCost && <div role="alert" className="mt-4 flex gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800"><CircleAlert size={20} className="mt-0.5 shrink-0" /><div><p className="text-sm font-extrabold">Atenção: orçamento abaixo do custo</p><p className="mt-1 text-xs">O preço final ({currency(totals.finalPrice)}) está abaixo do custo total da obra ({currency(totals.totalCost)}). Ajuste desconto ou margem antes de aprovar.</p></div></div>}
+      {totals.isUnderCost && <div role="alert" className="mt-4 flex gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-red-800"><CircleAlert size={20} className="mt-0.5 shrink-0" /><div><p className="text-sm font-extrabold">Atenção: orçamento abaixo do piso de empate</p><p className="mt-1 text-xs">O preço final ({currency(totals.finalPrice)}) não cobre custo operacional, comissão e taxa do cartão ({currency(totals.totalCostWithPaymentFees)} considerando o meio de pagamento). Não aprove sem corrigir preço ou condições.</p></div></div>}
+      {!totals.isUnderCost && totals.isBelowMinimumMargin && <div role="alert" className="mt-4 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900"><CircleAlert size={20} className="mt-0.5 shrink-0" /><div><p className="text-sm font-extrabold">Margem abaixo da segurança configurada ({number(totals.minimumMarginPct, 1)}%)</p><p className="mt-1 text-xs">Lucro líquido real: {currency(totals.netProfit)} · margem: {number(totals.actualMarginPct, 1)}%.{effortNeedsAttention ? ' Esta obra tem instalação difícil, acabamentos ou recortes que exigem atenção extra antes da aprovação.' : ''} Desconto saudável máximo estimado: {currency(totals.maxHealthyDiscountAmount)} ({number(totals.maxHealthyDiscountPct, 1)}%).</p></div></div>}
+      {!totals.canReachMinimumMargin && <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">Com a comissão e a taxa de cartão atuais, não é possível atingir a margem mínima configurada. Revise as condições de pagamento.</p>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 bg-gray-50/70 px-5 py-4 md:px-6"><p className="text-[10px] text-gray-500">Valide medidas e custos antes de enviar ao cliente.</p><div className="flex gap-2"><button type="button" className="btn-primary" onClick={onSave}><CheckCircle2 size={16} /> {isEditing ? 'Salvar alterações' : 'Salvar orçamento'} <ArrowRight size={15} /></button></div></div>
   </section>
@@ -975,6 +1006,61 @@ export default function QuoteBuilder({ data: sourceData = {}, quotes: sourceQuot
     }))
     setEditingPieceId(piece.id)
     setNewEditingPieceId(piece.id)
+  }
+  const addPresetPiece = (kind) => {
+    const kitchen = kind === 'kitchen'
+    const piece = {
+      ...freshPiece(data.services),
+      name: kitchen ? 'Bancada de cozinha' : 'Lavatório de banheiro',
+      pieceType: kitchen ? 'Bancada Reta' : 'Bancada Reta',
+      materialId: data.materials[0]?.id || '',
+      length: kitchen ? 2.4 : 0.9,
+      width: kitchen ? 0.62 : 0.5,
+      quantity: 1,
+      sinkType: kitchen ? 'Embutir' : 'Sobrepor',
+      technicalNotes: kitchen
+        ? 'Confirmar modelo e posição da cuba/cooktop na medição; conferir reforço e acesso para descarga.'
+        : 'Confirmar eixo da válvula, modelo da cuba, fixação e acesso para instalação.',
+      ...(kitchen ? {
+        skirts: { ...freshPiece().skirts, front: { enabled: true, heightCm: 6, finishServiceId: '', finishName: '', finishUnitCost: 0 } },
+        mirrors: { ...freshPiece().mirrors, back: { enabled: true, heightCm: 10, finishServiceId: '', finishName: '', finishUnitCost: 0 } },
+      } : {}),
+    }
+    const getService = (pattern) => data.services.find((service) => pattern.test(`${service.name || ''} ${service.category || ''}`.toLocaleLowerCase('pt-BR')))
+    const finish = getService(/polimento.*borda|acabamento.*borda/)
+    if (finish) piece.finishes = [{ ...serviceLine(finish, 'finish'), quantity: kitchen ? 3.64 : 1.9 }]
+    const faucet = getService(/furo.*torneira/)
+    const cooktop = kitchen ? getService(/recorte.*cooktop/) : null
+    const basinCutout = getService(/recorte.*cuba|cuba.*recorte|furo.*válvula|furo.*valvula/)
+    piece.cutouts = [
+      basinCutout ? { ...serviceLine(basinCutout, 'cutout'), quantity: 1 } : {
+        ...customLine('cutouts'),
+        name: kitchen ? 'Recorte para cuba (confirmar modelo)' : 'Furo para válvula da cuba',
+        quantity: 1,
+      },
+      faucet && { ...serviceLine(faucet, 'cutout'), quantity: 1 },
+      cooktop && { ...serviceLine(cooktop, 'cutout'), quantity: 1 },
+    ].filter(Boolean)
+    const installation = getService(/instalação/)
+    if (installation) piece.installations = [{ ...serviceLine(installation, 'installation'), quantity: piece.length * piece.width }]
+    if (kitchen) {
+      const reinforcement = getService(/reforço.*ferro|barra.*ferro/)
+      if (reinforcement) piece.supplies = [...piece.supplies, { ...serviceLine(reinforcement, 'supply'), quantity: piece.length }]
+    }
+    const targetEnvironmentName = kitchen ? 'Cozinha' : 'Banheiro / Lavatório'
+    setDraft((current) => ({
+      ...current,
+      environments: current.environments.map((environment) => environment.id === activeEnvironmentId
+        ? {
+          ...environment,
+          name: environment.pieces.length === 0 ? targetEnvironmentName : environment.name,
+          pieces: [...environment.pieces, piece],
+        }
+        : environment),
+    }))
+    setEditingPieceId(piece.id)
+    setNewEditingPieceId(piece.id)
+    setError('')
   }
   const savePiece = (piece) => {
     setDraft((current) => ({
@@ -1097,10 +1183,12 @@ export default function QuoteBuilder({ data: sourceData = {}, quotes: sourceQuot
         <label><span className="label">Nome do cliente *</span><input className="field" required value={draft.customer.name} onChange={(event) => updateCustomer('name', event.target.value)} /></label>
         <label><span className="label">WhatsApp</span><input className="field" type="tel" placeholder="(11) 99999-9999" value={draft.customer.phone} onChange={(event) => updateCustomer('phone', event.target.value)} /></label>
         <label className="sm:col-span-2"><span className="label">Endereço da obra</span><input className="field" value={draft.customer.address} onChange={(event) => updateCustomer('address', event.target.value)} /></label>
-        <label><span className="label">Dificuldade de instalação</span><select className="field" value={draft.customer.difficulty} onChange={(event) => updateCustomer('difficulty', event.target.value)}>{difficultyOptions.map((option) => <option key={option.value} value={option.value}>{option.label} — {option.rate}</option>)}</select></label>
+        <div className="sm:col-span-2 lg:col-span-4 border-t border-gray-100 pt-3"><p className="text-xs font-extrabold text-gray-700">Montagem na obra</p><p className="mt-1 text-[11px] text-gray-500">A dificuldade altera o custo de instalação e as horas estimadas; distância compõe o frete.</p></div>
+        <label><span className="label">Dificuldade de instalação</span><select className="field" value={draft.customer.difficulty} onChange={(event) => updateCustomer('difficulty', event.target.value)}>{difficultyOptions.map((option) => { const rate = Number(data.settings.difficultyMultipliers?.[option.value] ?? ({ terreo: 0, sobrado: 0.1, guindaste: 0.25 }[option.value])) * 100; return <option key={option.value} value={option.value}>{option.label} — {rate ? `+${number(rate, 0)}% instalação` : 'sem adicional'}</option> })}</select></label>
         <label><span className="label">Distância para frete (km)</span><input className="field" type="number" min="0" step=".1" value={draft.distanceKm} onChange={(event) => updateDraft('distanceKm', Number(event.target.value))} /></label>
         <label><span className="label">Frete por km</span><input className="field" type="number" min="0" step=".01" value={draft.freightCostPerKm} onChange={(event) => updateDraft('freightCostPerKm', Number(event.target.value))} /></label>
         <label><span className="label">Horas de execução (opcional)</span><input className="field" type="number" min=".1" step=".1" placeholder="Estimativa automática por m²" value={draft.executionHours ?? ''} onChange={(event) => updateDraft('executionHours', Number(event.target.value) > 0 ? Number(event.target.value) : undefined)} /></label>
+        <label className="sm:col-span-2 lg:col-span-4"><span className="label">Observações de medição e acesso à obra</span><textarea className="field min-h-20" value={draft.siteNotes || ''} onChange={(event) => updateDraft('siteNotes', event.target.value)} placeholder="Medidas a confirmar, elevador, escadas, acesso para descarga, pontos de água/energia..." /></label>
         <label><span className="label">Validade da proposta (dias)</span><div className="relative"><CalendarDays size={15} className="absolute left-3 top-3 text-gray-400" /><input className="field !pl-9" type="number" min="1" step="1" value={draft.validityDays} onChange={(event) => updateDraft('validityDays', Number(event.target.value))} /></div></label>
         <label><span className="label">Prazo de entrega (dias)</span><div className="relative"><CalendarDays size={15} className="absolute left-3 top-3 text-gray-400" /><input className="field !pl-9" type="number" min="1" step="1" value={draft.deliveryDays} onChange={(event) => updateDraft('deliveryDays', Number(event.target.value))} /></div></label>
       </div>
@@ -1113,12 +1201,15 @@ export default function QuoteBuilder({ data: sourceData = {}, quotes: sourceQuot
       {activeEnvironment && <section className="card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 p-4 md:px-5">
           <div className="flex items-center gap-2"><h3 className="font-heading text-sm font-extrabold text-ink">{activeEnvironment.name}</h3><button type="button" title="Renomear ambiente" aria-label="Renomear ambiente" onClick={() => renameEnvironment(activeEnvironment)} className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-ink"><Pencil size={14} /></button></div>
-          <div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary !px-3 !py-2 text-[11px]" onClick={() => duplicateEnvironment(activeEnvironment)}><Copy size={14} /> Duplicar ambiente</button><button type="button" className="btn-secondary !px-3 !py-2 text-[11px] !text-red-600" onClick={() => deleteEnvironment(activeEnvironment)}><Trash2 size={14} /> Excluir ambiente</button><button type="button" className="btn-primary !px-3 !py-2 text-[11px]" onClick={addPiece}><Plus size={15} /> Adicionar peça</button></div>
+          <div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary !px-3 !py-2 text-[11px]" onClick={() => duplicateEnvironment(activeEnvironment)}><Copy size={14} /> Duplicar ambiente</button><button type="button" className="btn-secondary !px-3 !py-2 text-[11px] !text-red-600" onClick={() => deleteEnvironment(activeEnvironment)}><Trash2 size={14} /> Excluir ambiente</button><button type="button" className="btn-secondary !px-3 !py-2 text-[11px]" onClick={() => addPresetPiece('kitchen')}>Preset cozinha</button><button type="button" className="btn-secondary !px-3 !py-2 text-[11px]" onClick={() => addPresetPiece('bathroom')}>Preset banheiro</button><button type="button" className="btn-primary !px-3 !py-2 text-[11px]" onClick={addPiece}><Plus size={15} /> Adicionar peça</button></div>
         </div>
-        <div className="grid gap-3 border-b border-gray-100 bg-gray-50/60 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <label><span className="label">Desconto do ambiente</span><div className="flex gap-2"><select className="field !w-24" value={activeEnvironment.discountType || 'fixed'} onChange={(event) => updateEnvironment(activeEnvironment.id, 'discountType', event.target.value)}><option value="fixed">R$</option><option value="percent">%</option></select><input className="field" type="number" min="0" step=".01" value={activeEnvironment.discountValue || 0} onChange={(event) => updateEnvironment(activeEnvironment.id, 'discountValue', Number(event.target.value))} /></div></label>
-          <label><span className="label">Taxa adicional do ambiente</span><div className="flex gap-2"><select className="field !w-24" value={activeEnvironment.additionalFeeType || 'fixed'} onChange={(event) => updateEnvironment(activeEnvironment.id, 'additionalFeeType', event.target.value)}><option value="fixed">R$</option><option value="percent">%</option></select><input className="field" type="number" min="0" step=".01" value={activeEnvironment.additionalFeeValue || 0} onChange={(event) => updateEnvironment(activeEnvironment.id, 'additionalFeeValue', Number(event.target.value))} /></div></label>
-        </div>
+        <details className="border-b border-gray-100 bg-gray-50/60 px-4 py-3">
+          <summary className="cursor-pointer text-[11px] font-bold text-gray-500">Ajustes avançados deste ambiente</summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label><span className="label">Desconto do ambiente</span><div className="flex gap-2"><select className="field !w-24" value={activeEnvironment.discountType || 'fixed'} onChange={(event) => updateEnvironment(activeEnvironment.id, 'discountType', event.target.value)}><option value="fixed">R$</option><option value="percent">%</option></select><input className="field" type="number" min="0" step=".01" value={activeEnvironment.discountValue || 0} onChange={(event) => updateEnvironment(activeEnvironment.id, 'discountValue', Number(event.target.value))} /></div></label>
+            <label><span className="label">Taxa adicional do ambiente</span><div className="flex gap-2"><select className="field !w-24" value={activeEnvironment.additionalFeeType || 'fixed'} onChange={(event) => updateEnvironment(activeEnvironment.id, 'additionalFeeType', event.target.value)}><option value="fixed">R$</option><option value="percent">%</option></select><input className="field" type="number" min="0" step=".01" value={activeEnvironment.additionalFeeValue || 0} onChange={(event) => updateEnvironment(activeEnvironment.id, 'additionalFeeValue', Number(event.target.value))} /></div></label>
+          </div>
+        </details>
         {activeEnvironment.pieces.length ? <div className="divide-y divide-gray-100">
           {activeEnvironment.pieces.map((piece, index) => {
             const material = data.materials.find((item) => item.id === piece.materialId)

@@ -259,7 +259,14 @@ function getDifficultyRate(quote, settings) {
   const value = quote.customer?.difficulty ?? quote.difficulty ?? quote.installationDifficulty ?? 'terreo'
   if (typeof value === 'number') return nonNegative(value)
   const key = String(value).toLocaleLowerCase('pt-BR')
-  const configured = settings.difficultyMultipliers?.[value] ?? settings.difficultyMultipliers?.[key]
+  const canonicalKey = key.includes('guindaste') || key.includes('alto')
+    ? 'guindaste'
+    : key.includes('sobrado') || key.includes('média')
+      ? 'sobrado'
+      : 'terreo'
+  const configured = settings.difficultyMultipliers?.[value]
+    ?? settings.difficultyMultipliers?.[key]
+    ?? settings.difficultyMultipliers?.[canonicalKey]
   if (configured !== undefined) return nonNegative(configured)
   if (key.includes('guindaste') || key.includes('alto') || key.includes('difícil')) return 0.25
   if (key.includes('sobrado') || key.includes('média')) return 0.1
@@ -294,16 +301,24 @@ export function calculateQuoteTotals(quote, settings = {}) {
   const productiveHours = Math.max(nonNegative(settings.productiveHours), 1)
   const hourlyFixedRate = fixedCostsMonthly / productiveHours
   const areaUtil = pieceCosts.reduce((sum, item) => sum + item.areaUtil, 0)
-  const estimatedHours = nonNegative(quote.executionHours ?? quote.estimatedExecutionHours)
-    || areaUtil * Math.max(nonNegative(settings.hoursPerM2) || 2, 0.1)
-  const fixedCost = estimatedHours * hourlyFixedRate
   const difficultyRate = getDifficultyRate(quote, settings)
+  const estimatedHours = nonNegative(quote.executionHours ?? quote.estimatedExecutionHours)
+    || areaUtil * Math.max(nonNegative(settings.hoursPerM2) || 2, 0.1) * (1 + difficultyRate)
+  const fixedCost = estimatedHours * hourlyFixedRate
   const distanceKm = nonNegative(quote.distanceKm ?? quote.customer?.distanceKm)
   const freightCostPerKm = nonNegative(quote.freightCostPerKm ?? settings.freightCostPerKm ?? settings.logistics?.freightCostPerKm)
   const logisticsCost = installationCost * difficultyRate + distanceKm * freightCostPerKm
   const operatingCost = directCost + fixedCost + logisticsCost
   const targetMarginPct = Math.min(99, nonNegative(quote.targetMarginPct ?? quote.marginPct ?? settings.defaultMarginPct ?? 25))
-  const baseSuggestedPrice = operatingCost / (1 - targetMarginPct / 100)
+  const partnerCommissionPct = Math.min(99, nonNegative(quote.partnerCommissionPct ?? settings.partnerCommissionPct))
+  const installments = Math.min(12, Math.max(1, Math.trunc(toNumber(quote.installments, 1))))
+  const cardFeePct = installments > 1 ? Math.min(100, nonNegative(quote.cardFeePct ?? quote.cardFeePercent)) : 0
+  const targetPriceDenominator = (1 - partnerCommissionPct / 100) * (1 - targetMarginPct / 100) - cardFeePct / 100
+  const canReachTargetMargin = targetPriceDenominator > 0
+  const commissionRetention = 1 - partnerCommissionPct / 100
+  const baseSuggestedPrice = cardFeePct === 0
+    ? operatingCost / (1 - targetMarginPct / 100)
+    : operatingCost * commissionRetention / Math.max(targetPriceDenominator, 0.0001)
   const environmentAdjustments = environmentCosts.reduce((sum, entry) => {
     const environment = entry.environment
     const environmentDirectCost = entry.pieceCosts.reduce((subtotal, item) => subtotal + item.directCost, 0)
@@ -322,8 +337,7 @@ export function calculateQuoteTotals(quote, settings = {}) {
   const globalAdditionalFee = additionalFeeType === 'percent'
     ? baseSuggestedPrice * additionalFeeValue / 100
     : additionalFeeValue
-  const partnerCommissionPct = Math.min(99, nonNegative(quote.partnerCommissionPct ?? settings.partnerCommissionPct))
-  const suggestedPrice = Math.max(0, baseSuggestedPrice + environmentAdjustments + globalAdditionalFee) / (1 - partnerCommissionPct / 100)
+  const suggestedPrice = Math.max(0, baseSuggestedPrice + environmentAdjustments + globalAdditionalFee) / commissionRetention
   const discountType = quote.discountType === 'fixed' ? 'fixed' : 'percent'
   const discountInput = nonNegative(quote.discountValue ?? quote.discount)
   const discountAmount = discountType === 'fixed'
@@ -339,13 +353,22 @@ export function calculateQuoteTotals(quote, settings = {}) {
     : calculatedFinalPrice
   const manualPriceAdjustment = finalPrice - calculatedFinalPrice
   const partnerCommission = finalPrice * partnerCommissionPct / 100
-  const totalCost = operatingCost + partnerCommission
   const netAfterCommission = finalPrice - partnerCommission
+  const cardFeeAmount = finalPrice * cardFeePct / 100
+  const totalCost = operatingCost + partnerCommission
+  const totalCostWithPaymentFees = totalCost + cardFeeAmount
+  const netProfit = netAfterCommission - operatingCost - cardFeeAmount
   const actualMarginPct = netAfterCommission > 0
-    ? ((netAfterCommission - operatingCost) / netAfterCommission) * 100
+    ? (netProfit / netAfterCommission) * 100
     : (totalCost > 0 ? -100 : 0)
-  const cardFeePct = Math.min(100, nonNegative(quote.cardFeePct ?? quote.cardFeePercent))
-  const cardNetAmount = finalPrice * (1 - cardFeePct / 100)
+  const minimumMarginPct = Math.min(99, nonNegative(settings.minimumSafetyMarginPct ?? settings.minimumMarginPct ?? 15))
+  const minimumPriceDenominator = (1 - partnerCommissionPct / 100) * (1 - minimumMarginPct / 100) - cardFeePct / 100
+  const canReachMinimumMargin = minimumPriceDenominator > 0
+  const minHealthyPrice = canReachMinimumMargin ? operatingCost / minimumPriceDenominator : null
+  const maxHealthyDiscountAmount = canReachMinimumMargin
+    ? Math.max(0, suggestedPrice - minHealthyPrice)
+    : 0
+  const maxHealthyDiscountPct = suggestedPrice > 0 ? maxHealthyDiscountAmount / suggestedPrice * 100 : 0
 
   return {
     pieceCosts,
@@ -362,9 +385,18 @@ export function calculateQuoteTotals(quote, settings = {}) {
     logisticsCost,
     operatingCost,
     totalCost,
+    totalCostWithPaymentFees,
     partnerCommissionPct,
     partnerCommission,
     netAfterCommission,
+    netProfit,
+    realMarginPct: actualMarginPct,
+    minimumMarginPct,
+    minHealthyPrice,
+    maxHealthyDiscountAmount,
+    maxHealthyDiscountPct,
+    canReachTargetMargin,
+    canReachMinimumMargin,
     environmentAdjustments,
     globalAdditionalFee,
     baseSuggestedPrice,
@@ -377,11 +409,12 @@ export function calculateQuoteTotals(quote, settings = {}) {
     finalPrice,
     actualMarginPct,
     margin: actualMarginPct / 100,
-    isUnderCost: finalPrice < totalCost,
+    isBelowMinimumMargin: actualMarginPct < minimumMarginPct,
+    isUnderCost: finalPrice < totalCostWithPaymentFees,
     cardFeePct,
-    cardFeeAmount: finalPrice * cardFeePct / 100,
-    cardNetAmount,
-    installments: Math.min(12, Math.max(1, Math.trunc(toNumber(quote.installments, 1)))),
+    cardFeeAmount,
+    cardNetAmount: finalPrice - cardFeeAmount,
+    installments,
     materialCost: pieceCosts.reduce((sum, item) => sum + item.materialCost, 0),
     finishingCost: pieceCosts.reduce((sum, item) => sum + item.finishingCost, 0),
     cutoutCost: pieceCosts.reduce((sum, item) => sum + item.cutoutCost, 0),

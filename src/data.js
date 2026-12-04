@@ -7,6 +7,8 @@ export const initialSettings = {
   productiveHours: 176,
   hoursPerM2: 2,
   freightCostPerKm: 8,
+  minimumSafetyMarginPct: 15,
+  difficultyMultipliers: { terreo: 0, sobrado: 0.1, guindaste: 0.25 },
   warrantyTerms: 'Garantia conforme a legislação vigente para defeitos de fabricação e instalação. Não cobre danos por mau uso, impactos, produtos abrasivos ou movimentação estrutural.',
   paymentTerms: 'Condições de pagamento conforme negociação e aprovação formal do orçamento.',
   paymentDetails: '',

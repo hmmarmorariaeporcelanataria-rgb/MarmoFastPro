@@ -48,6 +48,7 @@ test('manual price recalculates commission, card net and below-cost warning', ()
     discountValue: 10,
     manualPriceOverride: 90,
     cardFeePct: 5,
+    installments: 6,
     environments: [{ pieces: [{ length: 1, width: 1, quantity: 1, materialCostPerM2: 100 }] }],
   }
   const totals = calculateQuoteTotals(quote, { productiveHours: 1, fixedCosts: [] })
@@ -57,6 +58,39 @@ test('manual price recalculates commission, card net and below-cost warning', ()
   assert.equal(totals.cardNetAmount, 85.5)
   assert.equal(totals.isUnderCost, true)
   assert.equal(totals.manualPriceAdjustment, 90 - totals.calculatedFinalPrice)
+})
+
+test('safe price floor includes commission and card fee in the minimum margin', () => {
+  const totals = calculateQuoteTotals({
+    targetMarginPct: 25,
+    partnerCommissionPct: 10,
+    cardFeePct: 5,
+    installments: 6,
+    environments: [{ pieces: [{ length: 1, width: 1, quantity: 1, materialCostPerM2: 100 }] }],
+  }, {
+    productiveHours: 1,
+    fixedCosts: [],
+    minimumSafetyMarginPct: 15,
+  })
+
+  assert.equal(totals.canReachMinimumMargin, true)
+  assert.equal(Math.round(totals.suggestedPrice * 100) / 100, 160)
+  assert.equal(Math.round(totals.minHealthyPrice * 100) / 100, 139.86)
+  assert.equal(Math.round(totals.maxHealthyDiscountAmount * 100) / 100, 20.14)
+  assert.equal(Math.round(totals.netProfit * 100) / 100, Math.round((totals.netAfterCommission - totals.operatingCost - totals.cardFeeAmount) * 100) / 100)
+  assert.equal(totals.isBelowMinimumMargin, false)
+})
+
+test('one installment is treated as cash and does not apply the card fee', () => {
+  const totals = calculateQuoteTotals({
+    installments: 1,
+    cardFeePct: 5,
+    environments: [{ pieces: [{ length: 1, width: 1, quantity: 1, materialCostPerM2: 100 }] }],
+  }, { productiveHours: 1, fixedCosts: [] })
+
+  assert.equal(totals.cardFeePct, 0)
+  assert.equal(totals.cardFeeAmount, 0)
+  assert.equal(totals.cardNetAmount, totals.finalPrice)
 })
 
 test('zero, invalid and excessive discount inputs are safely bounded', () => {
